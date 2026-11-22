@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import ServerInfo from "./config/server.config.js";
 import searchInstruments from "./instruments/instrument-search.js";
@@ -17,6 +19,35 @@ import { cachedBulkIndicatorScanner, summarizeStock } from "./calculators/indica
 import { checkCandleFreshness } from "./candles/candle-freshness.js";
 import { getLatestCandleDates } from "./candles/candles.repository.js";
 import { config } from "./config/config.js";
+
+/**
+ * Optional, self-contained tool modules. Core code never imports them statically: each is
+ * loaded only if its directory exists, so deleting a module directory leaves the core working.
+ * Each module's index exports `registerFunctionName(server)`.
+ */
+const OPTIONAL_TOOL_MODULES = [
+  { directoryName: "etf", specifier: "./etf/index.js", registerFunctionName: "registerEtfTools" },
+] as const;
+
+/** Registers every optional tool module that is present (e.g. src/etf). Returns the registered module names. */
+export async function registerOptionalToolModules(server: McpServer): Promise<string[]> {
+  const registeredModules: string[] = [];
+  for (const toolModule of OPTIONAL_TOOL_MODULES) {
+    if (!existsSync(path.join(__dirname, toolModule.directoryName))) {
+      continue;
+    }
+    // A plain string variable keeps the TypeScript compiler from resolving the module statically.
+    const moduleSpecifier: string = toolModule.specifier;
+    const loadedModule = (await import(moduleSpecifier)) as Record<string, unknown>;
+    const registerTools = loadedModule[toolModule.registerFunctionName];
+    if (typeof registerTools !== "function") {
+      throw new Error(`Optional module ${toolModule.directoryName} does not export ${toolModule.registerFunctionName}().`);
+    }
+    (registerTools as (mcpServer: McpServer) => void)(server);
+    registeredModules.push(toolModule.directoryName);
+  }
+  return registeredModules;
+}
 
 export function createMcpServer(): McpServer {
   const server = new McpServer({

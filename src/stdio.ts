@@ -13,9 +13,10 @@ async function main(): Promise<void> {
   const { StdioServerTransport } = await import(
     "@modelcontextprotocol/sdk/server/stdio.js"
   );
-  const { createMcpServer } = await import("./server.js");
+  const { createMcpServer, registerOptionalToolModules } = await import("./server.js");
 
   const server = createMcpServer();
+  await registerOptionalToolModules(server);
   const transport = new StdioServerTransport();
 
   await server.connect(transport);
