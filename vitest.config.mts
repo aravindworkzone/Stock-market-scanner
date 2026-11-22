@@ -2,7 +2,8 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
-    include: ["tests/**/*.test.ts"],
+    // src/**/*.test.ts: self-contained modules (e.g. src/etf) keep their own tests.
+    include: ["tests/**/*.test.ts", "src/**/*.test.ts"],
     environment: "node",
     testTimeout: 30_000,
     // Obviously fake placeholder values so modules that import src/config/config.ts

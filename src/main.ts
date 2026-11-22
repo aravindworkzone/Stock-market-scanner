@@ -1,7 +1,7 @@
 import { installUnhandledRejectionGuard } from "./core/process-guards.js";
 import { createServer, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createMcpServer } from "./server.js";
+import { createMcpServer, registerOptionalToolModules } from "./server.js";
 import { config } from "./config/config.js";
 import { logger } from "./core/logger.js";
 import { toAppError } from "./core/errors.js";
@@ -42,6 +42,7 @@ async function main(): Promise<void> {
 
     try {
       const server = createMcpServer();
+      await registerOptionalToolModules(server);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       res.on("close", () => {
         void transport.close();

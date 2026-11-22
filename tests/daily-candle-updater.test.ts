@@ -85,6 +85,12 @@ describe("planning", () => {
     });
   });
 
+  it("uses a symbol's bootstrapFromDate instead of bootstrapCalendarDays, only when nothing is stored", () => {
+    const stockWithStart: UpdaterStock = { ...stock, bootstrapFromDate: "2026-11-12" };
+    expect(planSymbolUpdate(stockWithStart, undefined, "2026-11-18", SETTINGS)).toMatchObject({ fromDate: "2026-11-12" });
+    expect(planSymbolUpdate(stockWithStart, "2026-11-16", "2026-11-18", SETTINGS)).toMatchObject({ fromDate: "2026-11-17" });
+  });
+
   it("drops candles outside the planned dates (e.g. a partial today candle)", () => {
     const candles: AngelOneCandle[] = [
       ["2026-11-17T00:00:00+05:30", 1, 1, 1, 1, 1],

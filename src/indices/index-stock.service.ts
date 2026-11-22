@@ -33,7 +33,7 @@ export interface IndexStocksResult {
     constituentsSource: ConstituentSourceInfo;
 }
 
-async function readTextFileIfPresent(filePath: string): Promise<string | undefined> {
+export async function readTextFileIfPresent(filePath: string): Promise<string | undefined> {
     try {
         return await readFile(filePath, 'utf-8');
     } catch (error: unknown) {
@@ -44,7 +44,7 @@ async function readTextFileIfPresent(filePath: string): Promise<string | undefin
     }
 }
 
-async function writeTextFileAtomically(filePath: string, fileContent: string): Promise<void> {
+export async function writeTextFileAtomically(filePath: string, fileContent: string): Promise<void> {
     await mkdir(path.dirname(filePath), { recursive: true });
     const temporaryFilePath = `${filePath}.tmp`;
     await writeFile(temporaryFilePath, fileContent, 'utf-8');

@@ -26,6 +26,8 @@ import { latestCompleteCandleDate } from "./candle-cutoff.js";
 export interface UpdaterStock {
   symbol: string;
   symboltoken: string;
+  /** Optional: first date to fetch when the symbol has no stored candles (overrides bootstrapCalendarDays). */
+  bootstrapFromDate?: string;
 }
 
 export interface CandleRequestRange {
@@ -147,7 +149,9 @@ export function planSymbolUpdate(
   settings: Pick<DailyCandleUpdateSettings, "bootstrapCalendarDays" | "maxCalendarDaysPerRequest">,
 ): CandleUpdatePlan | null {
   const fromDate =
-    lastStoredDate !== undefined ? addCalendarDays(lastStoredDate, 1) : addCalendarDays(cutoffDate, -settings.bootstrapCalendarDays);
+    lastStoredDate !== undefined
+      ? addCalendarDays(lastStoredDate, 1)
+      : stock.bootstrapFromDate ?? addCalendarDays(cutoffDate, -settings.bootstrapCalendarDays);
   if (fromDate > cutoffDate) {
     return null;
   }

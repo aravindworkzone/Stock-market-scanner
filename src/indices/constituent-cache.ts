@@ -1,5 +1,6 @@
 /**
- * Cache for NSE index constituent lists (niftyindices.com CSV).
+ * Cache for NSE index constituent lists (niftyindices.com CSV), or any other published
+ * NSE list: TRecord defaults to IndexConstituent.
  *
  * - Fresh copy in memory for `freshForMilliseconds`; concurrent loads share one fetch.
  * - Every successful fetch is also written to disk (data/constituents/<index>.json).
@@ -13,16 +14,16 @@ import type { IndexConstituent } from "../types/indices.js";
 
 export type ConstituentSource = "network" | "memory-cache" | "disk-cache";
 
-export interface ConstituentLoadResult {
-  constituents: IndexConstituent[];
+export interface ConstituentLoadResult<TRecord = IndexConstituent> {
+  constituents: TRecord[];
   source: ConstituentSource;
   fetchedAt: string;
   stale: boolean;
   staleReason?: string;
 }
 
-export interface ConstituentCacheDependencies {
-  fetchConstituents: (csvUrl: string) => Promise<IndexConstituent[]>;
+export interface ConstituentCacheDependencies<TRecord = IndexConstituent> {
+  fetchConstituents: (csvUrl: string) => Promise<TRecord[]>;
   readCacheFile: (filePath: string) => Promise<string | undefined>;
   writeCacheFile: (filePath: string, fileContent: string) => Promise<void>;
   cacheDirectory: string;
@@ -31,27 +32,27 @@ export interface ConstituentCacheDependencies {
   writeWarning: (message: string) => void;
 }
 
-interface CachedConstituents {
-  constituents: IndexConstituent[];
+interface CachedConstituents<TRecord> {
+  constituents: TRecord[];
   fetchedAtMilliseconds: number;
 }
 
-interface DiskCacheFile {
+interface DiskCacheFile<TRecord> {
   fetchedAt: string;
-  constituents: IndexConstituent[];
+  constituents: TRecord[];
 }
 
 export function constituentCacheFileName(indexName: string): string {
   return `${indexName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.json`;
 }
 
-export class ConstituentCache {
-  private readonly memoryCache = new Map<string, CachedConstituents>();
-  private readonly pendingLoads = new Map<string, Promise<ConstituentLoadResult>>();
+export class ConstituentCache<TRecord = IndexConstituent> {
+  private readonly memoryCache = new Map<string, CachedConstituents<TRecord>>();
+  private readonly pendingLoads = new Map<string, Promise<ConstituentLoadResult<TRecord>>>();
 
-  constructor(private readonly dependencies: ConstituentCacheDependencies) {}
+  constructor(private readonly dependencies: ConstituentCacheDependencies<TRecord>) {}
 
-  load(indexName: string, csvUrl: string): Promise<ConstituentLoadResult> {
+  load(indexName: string, csvUrl: string): Promise<ConstituentLoadResult<TRecord>> {
     const pendingLoad = this.pendingLoads.get(indexName);
     if (pendingLoad !== undefined) {
       return pendingLoad;
@@ -65,7 +66,7 @@ export class ConstituentCache {
     return path.join(this.dependencies.cacheDirectory, constituentCacheFileName(indexName));
   }
 
-  private async loadUncached(indexName: string, csvUrl: string): Promise<ConstituentLoadResult> {
+  private async loadUncached(indexName: string, csvUrl: string): Promise<ConstituentLoadResult<TRecord>> {
     const nowMilliseconds = this.dependencies.now();
     const memoryEntry = this.memoryCache.get(indexName);
     if (memoryEntry !== undefined && nowMilliseconds - memoryEntry.fetchedAtMilliseconds < this.dependencies.freshForMilliseconds) {
@@ -130,8 +131,8 @@ export class ConstituentCache {
     );
   }
 
-  private async persist(indexName: string, constituents: IndexConstituent[], fetchedAtMilliseconds: number): Promise<void> {
-    const diskFile: DiskCacheFile = { fetchedAt: new Date(fetchedAtMilliseconds).toISOString(), constituents };
+  private async persist(indexName: string, constituents: TRecord[], fetchedAtMilliseconds: number): Promise<void> {
+    const diskFile: DiskCacheFile<TRecord> = { fetchedAt: new Date(fetchedAtMilliseconds).toISOString(), constituents };
     try {
       await this.dependencies.writeCacheFile(this.cacheFilePath(indexName), JSON.stringify(diskFile));
     } catch (error: unknown) {
@@ -139,13 +140,13 @@ export class ConstituentCache {
     }
   }
 
-  private async readDiskCache(indexName: string): Promise<DiskCacheFile | undefined> {
+  private async readDiskCache(indexName: string): Promise<DiskCacheFile<TRecord> | undefined> {
     try {
       const fileContent = await this.dependencies.readCacheFile(this.cacheFilePath(indexName));
       if (fileContent === undefined) {
         return undefined;
       }
-      const parsedFile = JSON.parse(fileContent) as Partial<DiskCacheFile>;
+      const parsedFile = JSON.parse(fileContent) as Partial<DiskCacheFile<TRecord>>;
       if (typeof parsedFile.fetchedAt !== "string" || !Array.isArray(parsedFile.constituents) || parsedFile.constituents.length === 0) {
         return undefined;
       }
