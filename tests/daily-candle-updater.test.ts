@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { latestCompleteCandleDate } from "../src/candles/candle-cutoff.js";
 import {
   candlesWithinDates,
+  planSymbolBackfill,
   planSymbolUpdate,
+  splitIntoRequestRangesNewestFirst,
+  estimateRequestMinutes,
   runDailyCandleUpdate,
   splitIntoRequestRanges,
   type DailyCandleUpdateSettings,
@@ -216,5 +219,133 @@ describe("runDailyCandleUpdate", () => {
     expect(summary.failedStocks).toHaveLength(2);
     expect(summary.stoppedEarly).toMatch(/Stopped after 2 consecutive rate-limited symbols/);
     expect(store.fetchRequests.map((fetchRequest) => fetchRequest.symbolToken)).toEqual(["3045", "2885"]);
+  });
+});
+
+describe("backfill planning", () => {
+  const stock: UpdaterStock = { symbol: "SBIN", symboltoken: "3045" };
+
+  it("splits newest first so only the oldest chunk may be short", () => {
+    expect(splitIntoRequestRangesNewestFirst("2026-11-01", "2026-11-12", 5)).toEqual([
+      { fromdate: "2026-11-08 00:00", todate: "2026-11-12 15:30" },
+      { fromdate: "2026-11-03 00:00", todate: "2026-11-07 15:30" },
+      { fromdate: "2026-11-01 00:00", todate: "2026-11-02 15:30" },
+    ]);
+    expect(() => splitIntoRequestRangesNewestFirst("2026-11-01", "2026-11-02", 0)).toThrow();
+  });
+
+  it("plans from the day before the earliest stored candle back to cutoff - bootstrap days", () => {
+    expect(planSymbolBackfill(stock, "2026-11-12", "2026-11-18", "2026-11-18", { bootstrapCalendarDays: 10, maxCalendarDaysPerRequest: 5 })).toMatchObject({
+      direction: "backfill",
+      earliestStoredDate: "2026-11-12",
+      fromDate: "2026-11-08",
+      toDate: "2026-11-11",
+      requestRanges: [{ fromdate: "2026-11-08 00:00", todate: "2026-11-11 15:30" }],
+    });
+  });
+
+  it("needs no backfill when history is already deep enough or the symbol has no candles", () => {
+    expect(planSymbolBackfill(stock, "2026-11-08", "2026-11-18", "2026-11-18", { bootstrapCalendarDays: 10, maxCalendarDaysPerRequest: 5 })).toBeNull();
+    expect(planSymbolBackfill(stock, undefined, undefined, "2026-11-18", { bootstrapCalendarDays: 10, maxCalendarDaysPerRequest: 5 })).toBeNull();
+  });
+
+  it("5-year target with 365-day chunks: a symbol stored since 2024-11-18 needs 3 requests", () => {
+    const plan = planSymbolBackfill(stock, "2024-11-18", "2026-11-20", "2026-11-20", { bootstrapCalendarDays: 1826, maxCalendarDaysPerRequest: 365 });
+    expect(plan?.fromDate).toBe("2021-11-20");
+    expect(plan?.requestRanges).toHaveLength(3);
+    expect(estimateRequestMinutes(1500, 0.5)).toBe(50);
+  });
+});
+
+describe("runDailyCandleUpdate with backfill", () => {
+  /** In-memory store keyed by token: a set of stored dates. Listing dates limit what the fake broker returns. */
+  function backfillDependencies(storedDates: Record<string, string[]>, listingDates: Record<string, string>, now: Date, failOn?: (fromdate: string) => boolean) {
+    const store = new Map(Object.entries(storedDates).map(([token, dates]) => [token, new Set(dates)]));
+    const fetchRequests: Array<{ symbolToken: string; fromdate: string; todate: string }> = [];
+    const sortedDates = (token: string) => [...(store.get(token) ?? [])].sort();
+    const dependencies: DailyCandleUpdaterDependencies = {
+      listStocks: async () => STOCKS.filter((stock) => stock.symboltoken in storedDates),
+      getLatestCandleDates: async () => new Map([...store.keys()].filter((token) => sortedDates(token).length > 0).map((token) => [token, sortedDates(token).at(-1) as string])),
+      getEarliestCandleDates: async () => new Map([...store.keys()].filter((token) => sortedDates(token).length > 0).map((token) => [token, sortedDates(token)[0]])),
+      fetchDailyCandles: async (_exchange, symbolToken, fromdate, todate) => {
+        fetchRequests.push({ symbolToken, fromdate, todate });
+        if (failOn?.(fromdate)) throw new AppError("BROKER_API_ERROR", "[BROKER_API_ERROR] getCandleData: boom");
+        const candles: AngelOneCandle[] = [];
+        for (let candleDate = fromdate.slice(0, 10); candleDate <= todate.slice(0, 10); candleDate = addCalendarDays(candleDate, 1)) {
+          const weekday = new Date(`${candleDate}T00:00:00Z`).getUTCDay();
+          const listed = candleDate >= (listingDates[symbolToken] ?? "0000-00-00");
+          if (weekday !== 0 && weekday !== 6 && listed) candles.push([`${candleDate}T00:00:00+05:30`, 10, 11, 9, 10, 100]);
+        }
+        return candles;
+      },
+      saveDailyCandles: async (_exchange, symbolToken, _symbol, candles) => {
+        const dates = store.get(symbolToken) ?? new Set<string>();
+        candles.forEach((candle) => dates.add(String(candle[0]).slice(0, 10)));
+        store.set(symbolToken, dates);
+        return candles.length;
+      },
+      now: () => now,
+      writeInfo: () => undefined,
+      writeWarning: () => undefined,
+    };
+    return { dependencies, sortedDates, fetchRequests };
+  }
+
+  const BACKFILL_SETTINGS: DailyCandleUpdateSettings = { ...SETTINGS, bootstrapCalendarDays: 20, maxCalendarDaysPerRequest: 5, backfill: true };
+  const now = istMoment("2026-11-20", "18:00"); // cutoff 2026-11-20 -> history target 2026-10-31
+
+  it("backfills newest chunk first down to the target; the next run only probes one empty chunk", async () => {
+    const { dependencies, sortedDates, fetchRequests } = backfillDependencies({ "3045": ["2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20"] }, {}, now);
+    const firstRun = await runDailyCandleUpdate(dependencies, BACKFILL_SETTINGS);
+    expect(firstRun).toMatchObject({ historyTargetDate: "2026-10-31", plannedCount: 0, backfillPlannedCount: 1, backfilledCount: 1, plannedRequestCount: 4 });
+    expect(fetchRequests.map((request) => request.fromdate)).toEqual(["2026-11-11 00:00", "2026-11-06 00:00", "2026-11-01 00:00", "2026-10-31 00:00"]);
+    expect(sortedDates("3045")[0]).toBe("2026-11-02"); // first weekday on or after the target
+    fetchRequests.length = 0;
+    const secondRun = await runDailyCandleUpdate(dependencies, BACKFILL_SETTINGS);
+    expect(secondRun).toMatchObject({ backfillPlannedCount: 1, backfillHistoryStartReachedCount: 1, savedCandleCount: 0 });
+    expect(fetchRequests).toHaveLength(1);
+  });
+
+  it("stops a symbol's backfill at its listing date (empty chunk) without failing", async () => {
+    const { dependencies, fetchRequests } = backfillDependencies({ "3045": ["2026-11-19", "2026-11-20"] }, { "3045": "2026-11-12" }, now);
+    const summary = await runDailyCandleUpdate(dependencies, BACKFILL_SETTINGS);
+    expect(summary.failedStocks).toEqual([]);
+    expect(summary.backfillHistoryStartReachedCount).toBe(1);
+    expect(fetchRequests.map((request) => request.fromdate)).toEqual(["2026-11-14 00:00", "2026-11-09 00:00", "2026-11-04 00:00"]);
+  });
+
+  it("treats a NO_DATA error during backfill as the start of history", async () => {
+    const { dependencies } = backfillDependencies({ "3045": ["2026-11-20"] }, {}, now);
+    const summary = await runDailyCandleUpdate(
+      { ...dependencies, fetchDailyCandles: async () => { throw new AppError("NO_DATA", "[NO_DATA] none"); } },
+      BACKFILL_SETTINGS,
+    );
+    expect(summary.failedStocks).toEqual([]);
+    expect(summary.backfillHistoryStartReachedCount).toBe(1);
+  });
+
+  it("is resumable after a failure mid-backfill: the next run continues from the earliest stored date without a gap", async () => {
+    let failing = true;
+    const { dependencies, fetchRequests, sortedDates } = backfillDependencies({ "3045": ["2026-11-20"] }, {}, now, (fromdate) => failing && fromdate.startsWith("2026-11-05"));
+    const firstRun = await runDailyCandleUpdate(dependencies, BACKFILL_SETTINGS);
+    expect(firstRun.failedStocks).toHaveLength(1);
+    expect(sortedDates("3045")[0]).toBe("2026-11-10");
+    failing = false;
+    fetchRequests.length = 0;
+    await runDailyCandleUpdate(dependencies, BACKFILL_SETTINGS);
+    expect(fetchRequests[0]).toMatchObject({ fromdate: "2026-11-05 00:00", todate: "2026-11-09 15:30" });
+    expect(sortedDates("3045")[0]).toBe("2026-11-02");
+  });
+
+  it("dry run with backfill fetches and saves nothing", async () => {
+    const { dependencies, fetchRequests } = backfillDependencies({ "3045": ["2026-11-20"] }, {}, now);
+    const summary = await runDailyCandleUpdate(dependencies, { ...BACKFILL_SETTINGS, dryRun: true });
+    expect(summary.plannedRequestCount).toBe(4);
+    expect(fetchRequests).toEqual([]);
+  });
+
+  it("refuses backfill without an earliest-date reader", async () => {
+    const { dependencies } = backfillDependencies({ "3045": ["2026-11-20"] }, {}, now);
+    await expect(runDailyCandleUpdate({ ...dependencies, getEarliestCandleDates: undefined }, BACKFILL_SETTINGS)).rejects.toThrow(/getEarliestCandleDates/);
   });
 });

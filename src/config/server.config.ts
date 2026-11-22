@@ -353,4 +353,79 @@ export default {
         openWorldHint: true,
     },
     },
+    scan_swing: {
+    title: "Swing Scanner",
+    description:
+        "Scan an NSE index (default NIFTY 500) for long swing setups on stored daily candles and return the top N by a transparent score. Trend filter: close > EMA50 > EMA200. Setup A (breakout): close above the prior 20-day high, volume >= 1.5x its 20-day average, RSI 55-75, close no more than 1.5 ATR above EMA20. Setup B (pullback): RSI 40-55, close within 1 ATR of EMA20 or a support level, bullish close. Stale symbols (last candle older than the latest complete trading day), short histories, symbols with candle-integrity findings (e.g. a 25%+ one-day jump) in the last 250 candles, and stocks below the minimum price or average daily turnover are skipped and counted. Each candidate has its setup type, score with components, every indicator value used and a reason list. All thresholds are unproven default hypotheses (src/trading/trading-config.ts). Reads the database only; no broker calls; does not place trades.",
+    inputSchema: {
+        index: z.enum(["NIFTY 50", "NIFTY 500"]).default("NIFTY 500")
+        .describe("Index whose current constituents form the universe, default NIFTY 500"),
+        limit: z.number().int().min(1).max(50).default(15)
+        .describe("Number of top-ranked candidates to return, default 15, max 50"),
+    },
+    annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+    },
+    },
+
+    generate_trade_plan: {
+    title: "Generate Swing Trade Plan",
+    description:
+        "Run the swing scan, then build a long trade plan for each candidate: entry trigger = signal-day high + one tick; stop = the tighter of 2x ATR14 and the last swing low, never closer than 1x ATR; target = the nearer of the nearest resistance and entry + 3x ATR; time stop 10 trading days. Quantity = floor(2% of equity / (entry - stop)), capped at 40% of equity and by available cash. Returns quantity, cash needed, risk amount, round-trip NSE delivery charges and net reward:risk after charges. Plans with net reward:risk below 2 or quantity below 1 are listed as rejected with the reason. Charge rates are UNVERIFIED estimates. Stops are not guaranteed: gaps can cause larger losses. Equity and cash are your inputs; the broker is not called. Read-only; does not place orders.",
+    inputSchema: {
+        equity: z.number().positive()
+        .describe("Total account equity in rupees used for 2% risk sizing and the 40% position cap, e.g. 500000"),
+        availableCash: z.number().min(0)
+        .describe("Cash available to buy, in rupees; caps the quantity including buy charges"),
+        index: z.enum(["NIFTY 50", "NIFTY 500"]).default("NIFTY 500")
+        .describe("Index to scan, default NIFTY 500"),
+        limit: z.number().int().min(1).max(50).default(15)
+        .describe("Number of top-ranked scan candidates to plan, default 15, max 50"),
+        symboltokens: z.array(z.string().trim().min(1)).max(50).optional()
+        .describe("Optional: plan only these candidates (Angel One symbol tokens from scan_swing)"),
+    },
+    annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+    },
+    },
+    backtest_swing: {
+    title: "Swing Backtest Results (saved)",
+    description:
+        "Return the latest SAVED swing evaluation for an NSE index; it does not run the backtest (that takes minutes, so it runs from the CLI: npm run backtest_swing). If none is saved, returns the command to run. The evaluation compares two pre-registered variants on stored daily candles: baselineVariant (stop = tighter of 2x ATR and the swing low, target = nearer of resistance and 3x ATR) and variantB (stop 1.5x ATR, target 3.5x ATR, swing low and resistance informational), both with the same setups, 10-day time stop, 2% risk, net R:R >= 2, slippage and UNVERIFIED charges. Tradable dates are split chronologically 50% development / 25% validation / 25% final test; the final test is only computed with an explicit CLI flag and every run is logged. Per segment: trades, win rate, average R with a bootstrap 95% CI, expectancy, profit factor, max drawdown, longest losing streak, breakout vs pullback, plus a run with charges and slippage doubled. Fewer than 100 trades means INSUFFICIENT SAMPLE: no conclusion possible. Candle windows flagged by the integrity check are excluded. Survivorship bias applies (today's constituents). Reads a local file only; no database, no broker, no trades.",
+    inputSchema: {
+        index: z.enum(["NIFTY 50", "NIFTY 500"]).default("NIFTY 500")
+        .describe("Index whose saved evaluation to return, default NIFTY 500"),
+        includeTrades: z.boolean().default(false)
+        .describe("Include the most recent trades of each segment (larger output), default false"),
+    },
+    annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+    },
+    },
+    check_candle_integrity: {
+    title: "Check Candle Integrity",
+    description:
+        "Check the stored daily candles of an NSE index's current constituents for data problems, per symbol with dates: possible unadjusted corporate actions (one-day close-to-close moves of 25% or more, marked ratioMatch when the price ratio is near a split/bonus ratio such as 1/2, 1/3, 1/5, 1/10), duplicate dates, missing trading days (dates most other symbols traded), zero or negative prices, and zero-volume streaks (3+ days). Returns totals, an adjustment verdict, and the flagged symbols. Flagged windows are excluded from the swing backtest and scanner by default (src/trading/trading-config.ts dataIntegrity). Loading NIFTY 500 takes about 30 seconds. Reads the database only (SELECT); no broker calls; no writes.",
+    inputSchema: {
+        index: z.enum(["NIFTY 50", "NIFTY 500"]).default("NIFTY 500")
+        .describe("Index whose current constituents are checked, default NIFTY 500"),
+        flaggedSymbolLimit: z.number().int().min(1).max(500).default(50)
+        .describe("Maximum flagged symbols listed with their dates, default 50"),
+    },
+    annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+    },
+    },
 } as const;

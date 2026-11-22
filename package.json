@@ -9,6 +9,8 @@
     "update_candle_nifty_500": "tsx src/candles/candles-update-nifty500.ts",
     "update_candles": "tsx src/candles/run-daily-candle-update.ts",
     "update_candles:dry-run": "tsx src/candles/run-daily-candle-update.ts --dry-run",
+    "backtest_swing": "tsx src/trading/run-swing-backtest.ts",
+    "check_candle_integrity": "tsx src/candles/run-candle-integrity-check.ts",
     "test_cal": "tsx src/calculators/indicators/test-indicators.ts",
     "session-rest": "tsx src/angelone/force-rest-session.ts",
     "test_angelone": "tsx src/angelone/test-angelone.ts",

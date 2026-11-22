@@ -3,7 +3,7 @@ import { toAppError, AppError } from "../core/errors.js";
 import searchInstruments from "../instruments/instrument-search.js";
 import { logger } from "../core/logger.js";
 import { config } from "../config/config.js";
-import { getLatestCandleDates, saveDailyCandles } from "./candles.repository.js";
+import { getEarliestCandleDates, getLatestCandleDates, saveDailyCandles } from "./candles.repository.js";
 import indexStock from "../indices/index-stock.service.js";
 import type { IndexName } from "../indices/index-stock.service.js";
 import { latestCompleteCandleDate } from "./candle-cutoff.js";
@@ -34,6 +34,7 @@ export function createProductionUpdaterDependencies(indexName: IndexName): Daily
   return {
     listStocks: () => indexStock(indexName),
     getLatestCandleDates: (exchange, symbolTokens) => getLatestCandleDates(exchange, symbolTokens),
+    getEarliestCandleDates: (exchange, symbolTokens) => getEarliestCandleDates(exchange, symbolTokens),
     fetchDailyCandles: async (exchange, symbolToken, fromdate, todate) => {
       const candleEnvelope = await getHistoricalCandles(exchange, symbolToken, DAILY_INTERVAL, fromdate, todate);
       return candleEnvelope.data ?? [];

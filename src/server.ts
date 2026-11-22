@@ -17,6 +17,12 @@ import { cachedBulkIndicatorScanner, summarizeStock } from "./calculators/indica
 import { checkCandleFreshness } from "./candles/candle-freshness.js";
 import { getLatestCandleDates } from "./candles/candles.repository.js";
 import { config } from "./config/config.js";
+import { DELIVERY_CHARGE_RATES, SWING_STRATEGY } from "./trading/trading-config.js";
+import { loadBacktestSeries, runSwingScan } from "./trading/swing-data.js";
+import { findLatestEvaluation, runCliMessage, withoutTradeLists } from "./trading/evaluation-results.js";
+import { checkCandleIntegrity, summarizeIntegrityReport } from "./candles/candle-integrity.js";
+import { toTradePlanInput } from "./trading/swing-scanner.js";
+import { buildTradePlan, STOP_NOT_GUARANTEED_NOTE } from "./trading/trade-plan.js";
 
 export function createMcpServer(): McpServer {
   const server = new McpServer({
@@ -310,5 +316,72 @@ export function createMcpServer(): McpServer {
     };
   });
 
+  // ==========================================
+  // 7. SWING TRADING (read-only research; no broker calls, no orders)
+  // ==========================================
+
+  server.registerTool("scan_swing", ServerInfo.scan_swing, async ({ index, limit }) => {
+    const result = await runSwingScan(index, SWING_STRATEGY, limit);
+    return {
+      content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+    };
+  });
+
+  server.registerTool(
+    "generate_trade_plan",
+    ServerInfo.generate_trade_plan,
+    async ({ equity, availableCash, index, limit, symboltokens }) => {
+      const scan = await runSwingScan(index, SWING_STRATEGY, symboltokens === undefined ? limit : Number.MAX_SAFE_INTEGER);
+      const candidates = symboltokens === undefined
+        ? scan.candidates
+        : scan.candidates.filter((candidate) => symboltokens.includes(candidate.symboltoken)).slice(0, limit);
+      const plans = candidates.map((candidate) => ({
+        setupType: candidate.setupType,
+        score: candidate.score,
+        ...buildTradePlan(toTradePlanInput(candidate), { equity, availableCash }, SWING_STRATEGY, DELIVERY_CHARGE_RATES),
+      }));
+      const result = {
+        strategy: scan.strategy,
+        scannedAt: scan.scannedAt,
+        expectedLatestCandleDate: scan.expectedLatestCandleDate,
+        account: { equity, availableCash },
+        acceptedCount: plans.filter((plan) => plan.accepted).length,
+        rejectedCount: plans.filter((plan) => !plan.accepted).length,
+        accepted: plans.filter((plan) => plan.accepted),
+        rejected: plans.filter((plan) => !plan.accepted),
+        requestedSymbolTokensWithoutSetup: symboltokens === undefined
+          ? []
+          : symboltokens.filter((symbolToken) => !candidates.some((candidate) => candidate.symboltoken === symbolToken)),
+        note: `Each plan is sized independently against the same equity and cash; taking several at once needs re-sizing. ${STOP_NOT_GUARANTEED_NOTE}`,
+      };
+      return {
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+      };
+    },
+  );
+  server.registerTool(
+    "backtest_swing",
+    ServerInfo.backtest_swing,
+    async ({ index, includeTrades }) => {
+      const latest = findLatestEvaluation(index);
+      const result = latest === null
+        ? { index, status: "NO_SAVED_RESULT", message: runCliMessage(index) }
+        : { index, status: "SAVED_RESULT", savedFile: latest.filePath, note: "Saved result; re-run the CLI after new candles or rule changes.", ...(includeTrades ? latest.content : withoutTradeLists(latest.content)) };
+      return {
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+      };
+    },
+  );
+  server.registerTool(
+    "check_candle_integrity",
+    ServerInfo.check_candle_integrity,
+    async ({ index, flaggedSymbolLimit }) => {
+      const seriesList = await loadBacktestSeries(index);
+      const summary = summarizeIntegrityReport(checkCandleIntegrity(seriesList), flaggedSymbolLimit);
+      return {
+        content: [{ type: "text", text: JSON.stringify({ index, ...summary }, null, 2) }],
+      };
+    },
+  );
   return server;
 }

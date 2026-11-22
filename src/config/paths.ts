@@ -28,3 +28,13 @@ export function resolveInstrumentMasterFile(environment: NodeJS.ProcessEnv = pro
 export function resolveConstituentCacheDirectory(environment: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveDataDirectory(environment), "constituents");
 }
+
+/** Saved backtest / evaluation results and the final-test log. */
+export function resolveBacktestDirectory(environment: NodeJS.ProcessEnv = process.env): string {
+  return path.join(resolveDataDirectory(environment), "backtests");
+}
+
+/** "NIFTY 500" -> "nifty500" for file names. */
+export function indexFileSlug(indexName: string): string {
+  return indexName.toLowerCase().replace(/\s+/g, "");
+}

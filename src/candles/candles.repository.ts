@@ -264,3 +264,78 @@ export async function getDailyCandles(
     );
   }
 }
+
+const MULTI_SYMBOL_CHUNK_SIZE = 50;
+
+/**
+ * Daily candles for many symbols, grouped by symbol token, oldest first.
+ * Read-only: SELECT only, in chunks of 50 tokens to keep each response small.
+ * Tokens with no rows in the range are absent from the map.
+ */
+export async function getDailyCandlesForSymbols(
+  exchange: string,
+  symbolTokens: string[],
+  fromDate: string,
+  toDate: string,
+  sqlClient: SqlClient = defaultSqlClient,
+): Promise<Map<string, AngelOneCandle[]>> {
+  const candlesByToken = new Map<string, AngelOneCandle[]>();
+  try {
+    for (let chunkStart = 0; chunkStart < symbolTokens.length; chunkStart += MULTI_SYMBOL_CHUNK_SIZE) {
+      const tokenChunk = symbolTokens.slice(chunkStart, chunkStart + MULTI_SYMBOL_CHUNK_SIZE);
+      const candleRows = await sqlClient`
+        SELECT symbol_token, candle_date, open, high, low, close, volume
+        FROM daily_candles
+        WHERE exchange = ${exchange}
+          AND symbol_token = ANY(${tokenChunk})
+          AND candle_date >= ${fromDate}
+          AND candle_date <= ${toDate}
+        ORDER BY symbol_token, candle_date
+      `;
+      for (const candleRow of candleRows) {
+        const symbolToken = String(candleRow.symbol_token);
+        const symbolCandles = candlesByToken.get(symbolToken) ?? [];
+        symbolCandles.push(...toAngelOneCandles([candleRow]));
+        candlesByToken.set(symbolToken, symbolCandles);
+      }
+    }
+    return candlesByToken;
+  } catch (error: unknown) {
+    const databaseError = error as { message?: string; code?: string };
+    throw new AppError(
+      "DATABASE_ERROR",
+      `[DATABASE_ERROR] Failed to read daily candles for ${symbolTokens.length} symbols: ${databaseError.message ?? "Unknown error"} | Code: ${databaseError.code ?? "N/A"}`,
+    );
+  }
+}
+/**
+ * First stored candle_date per symbol token (tokens with no rows are absent from the map).
+ * Read-only. Used by the backfill planner.
+ */
+export async function getEarliestCandleDates(
+  exchange: string,
+  symbolTokens: string[],
+  sqlClient: SqlClient = defaultSqlClient,
+): Promise<Map<string, string>> {
+  if (symbolTokens.length === 0) {
+    return new Map();
+  }
+  try {
+    const earliestRows = await sqlClient`
+      SELECT symbol_token, MIN(candle_date) AS first_candle_date
+      FROM daily_candles
+      WHERE exchange = ${exchange}
+        AND symbol_token = ANY(${symbolTokens})
+      GROUP BY symbol_token
+    `;
+    return new Map(
+      earliestRows.map((earliestRow) => [String(earliestRow.symbol_token), normalizeCandleDate(earliestRow.first_candle_date)]),
+    );
+  } catch (error: unknown) {
+    const databaseError = error as { message?: string; code?: string };
+    throw new AppError(
+      "DATABASE_ERROR",
+      `[DATABASE_ERROR] Failed to read earliest candle dates: ${databaseError.message ?? "Unknown error"} | Code: ${databaseError.code ?? "N/A"}`,
+    );
+  }
+}
